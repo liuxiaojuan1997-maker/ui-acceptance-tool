@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UI验收工具（单文件版）</title>
+  <style>
+    :root{--bg:#0b1220;--panel:#121b2e;--line:#2b3a57;--text:#e8eefc;--muted:#9fb0d1;--pri:#4f8cff;--ok:#34d399;--danger:#ef476f}
+    *{box-sizing:border-box} html,body{height:100%;margin:0;font-family:Segoe UI,system-ui;background:var(--bg);color:var(--text)}
+    .top{display:flex;gap:8px;align-items:center;padding:10px;border-bottom:1px solid var(--line);background:#111a2b;position:sticky;top:0;z-index:10}
+    .top input,.top button,.left input,.left select,.left textarea{background:#0b1425;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+    .top button,.left button{cursor:pointer}
+    .top .pri,.left .pri{background:var(--pri);border-color:#7ea8ff;color:#fff}
+    .wrap{display:grid;grid-template-columns:320px 1fr 300px;gap:10px;height:calc(100% - 53px);padding:10px}
+    .left,.right{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px;overflow:auto}
+    .block{border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:10px;background:#10192c}
+    .block h3{margin:0 0 8px;font-size:13px;color:#c6d5f4}
+    .hint{font-size:12px;color:var(--muted)}
+    .stage{position:relative;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#090f1b}
+    #frame{width:100%;height:100%;min-height:520px;border:0;display:block}
+    #overlay,#draw,#capture{position:absolute;inset:0}
+    #overlay{pointer-events:none}
+    #design{max-width:100%;max-height:100%;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);transform-origin:center center}
+    #draw{pointer-events:none}
+    #capture{pointer-events:none}
+    #capture.active{pointer-events:auto;cursor:crosshair}
+    .mode button{margin-right:6px;margin-bottom:6px}
+    .mode button.active{background:var(--pri);border-color:#7ea8ff}
+    .issue{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;background:#0f1728;font-size:13px}
+    .pin{position:absolute;width:20px;height:20px;border-radius:50%;background:var(--danger);border:2px solid #fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;transform:translate(-50%,-50%)}
+    .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    label{font-size:12px;color:var(--muted)}
+    input[type="range"]{width:100%}
+    @media (max-width:1100px){.wrap{grid-template-columns:1fr}.right,.left{max-height:280px}}
+  </style>
+</head>
+<body>
+  <div class="top">
+    <strong>UI验收工具（单文件）</strong>
+    <input id="url" style="flex:1" placeholder="输入待验收页面地址，如 http://127.0.0.1:5173" />
+    <button id="load" class="pri">加载页面</button>
+    <button id="shot">截图PNG</button>
+  </div>
+
+  <div class="wrap">
+    <aside class="left">
+      <div class="block">
+        <h3>设计稿叠加</h3>
+        <input id="file" type="file" accept="image/*" />
+        <div class="row"><label>透明度</label><span id="opv">60%</span></div>
+        <input id="op" type="range" min="0" max="100" value="60" />
+        <div class="row"><label>缩放</label><span id="scv">100%</span></div>
+        <input id="sc" type="range" min="25" max="200" value="100" />
+        <p class="hint">在“校准设计稿”模式下拖拽设计稿，方向键微调，Shift+方向键快速微调。</p>
+      </div>
+      <div class="block">
+        <h3>模式</h3>
+        <div class="mode">
+          <button data-mode="browse" class="active">浏览(B)</button>
+          <button data-mode="adjust">校准(D)</button>
+          <button data-mode="measure">测量(M)</button>
+          <button data-mode="space">间距(S)</button>
+          <button data-mode="mark">标注(A)</button>
+        </div>
+      </div>
+      <div class="block">
+        <h3>标注内容</h3>
+        <input id="title" placeholder="问题标题" style="width:100%;margin-bottom:6px" />
+        <textarea id="desc" rows="3" placeholder="问题描述" style="width:100%"></textarea>
+      </div>
+    </aside>
+
+    <main class="stage" id="stage">
+      <iframe id="frame" src="about:blank"></iframe>
+      <div id="overlay"><img id="design" hidden alt="design" /></div>
+      <svg id="draw"></svg>
+      <div id="pins"></div>
+      <div id="capture"></div>
+    </main>
+
+    <aside class="right">
+      <div class="block">
+        <h3>验收问题清单</h3>
+        <div id="issues"></div>
+      </div>
+      <div class="block">
+        <h3>快捷键</h3>
+        <p class="hint">B/D/M/S/A 切模式，Esc 回浏览，方向键微调设计稿</p>
+      </div>
+    </aside>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+  <script>
+    const $ = (s,e=document)=>e.querySelector(s);
+    const stage=$("#stage"), frame=$("#frame"), draw=$("#draw"), capture=$("#capture"), design=$("#design"), pins=$("#pins");
+    const issuesEl=$("#issues");
+    const state={mode:"browse",tx:0,ty:0,scale:1,opacity:.6,issues:[],sp:null,drag:null,dragDesign:null};
+
+    function toast(t){console.log(t)}
+    function pnt(e){const r=stage.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}}
+    function setMode(m){state.mode=m;document.querySelectorAll(".mode button").forEach(b=>b.classList.toggle("active",b.dataset.mode===m));capture.classList.toggle("active",m!=="browse");capture.style.pointerEvents=m==="browse"?"none":"auto";design.style.pointerEvents=m==="adjust"?"auto":"none"}
+    function redrawIssues(){issuesEl.innerHTML="";pins.innerHTML="";state.issues.forEach((it,i)=>{const d=document.createElement("div");d.className="issue";d.innerHTML=`<b>${i+1}. ${it.title||"未命名"}</b><div class="hint">${it.desc||""}</div><div class="hint">(${Math.round(it.x)},${Math.round(it.y)})</div>`;issuesEl.appendChild(d);const pin=document.createElement("div");pin.className="pin";pin.textContent=i+1;pin.style.left=it.x+"px";pin.style.top=it.y+"px";pins.appendChild(pin);});}
+    function drawRect(x0,y0,x1,y1,save){const x=Math.min(x0,x1),y=Math.min(y0,y1),w=Math.abs(x1-x0),h=Math.abs(y1-y0);if(w<2&&h<2)return;const g=document.createElementNS("http://www.w3.org/2000/svg","g");const r=document.createElementNS("http://www.w3.org/2000/svg","rect");r.setAttribute("x",x);r.setAttribute("y",y);r.setAttribute("width",w);r.setAttribute("height",h);r.setAttribute("fill","rgba(79,140,255,.14)");r.setAttribute("stroke","#60a5fa");const t=document.createElementNS("http://www.w3.org/2000/svg","text");t.setAttribute("x",x+4);t.setAttribute("y",y+16);t.setAttribute("fill","#fff");t.textContent=Math.round(w)+"×"+Math.round(h)+" px";g.append(r,t);draw.appendChild(g)}
+    function drawLine(a,b){const l=document.createElementNS("http://www.w3.org/2000/svg","line");l.setAttribute("x1",a.x);l.setAttribute("y1",a.y);l.setAttribute("x2",b.x);l.setAttribute("y2",b.y);l.setAttribute("stroke","#34d399");l.setAttribute("stroke-width","2");draw.appendChild(l);const len=Math.hypot(b.x-a.x,b.y-a.y);const t=document.createElementNS("http://www.w3.org/2000/svg","text");t.setAttribute("x",(a.x+b.x)/2+6);t.setAttribute("y",(a.y+b.y)/2-6);t.setAttribute("fill","#6ee7b7");t.textContent=Math.round(len)+" px";draw.appendChild(t)}
+
+    $("#load").onclick=()=>{let u=$("#url").value.trim();if(!u)return;if(!/^https?:\/\//i.test(u))u="http://"+u;$("#url").value=u;frame.src=u;};
+    $("#file").onchange=e=>{const f=e.target.files?.[0];if(!f)return;const u=URL.createObjectURL(f);design.src=u;design.hidden=false;state.tx=0;state.ty=0;applyDesign();};
+    $("#op").oninput=e=>{state.opacity=e.target.value/100;$("#opv").textContent=e.target.value+"%";applyDesign();};
+    $("#sc").oninput=e=>{state.scale=e.target.value/100;$("#scv").textContent=e.target.value+"%";applyDesign();};
+    function applyDesign(){design.style.opacity=state.opacity;design.style.transform=`translate(calc(-50% + ${state.tx}px), calc(-50% + ${state.ty}px)) scale(${state.scale})`;}
+
+    document.querySelectorAll(".mode button").forEach(b=>b.onclick=()=>setMode(b.dataset.mode));
+    capture.onmousedown=e=>{if(state.mode==="measure"){const p=pnt(e);state.drag={x:p.x,y:p.y};} };
+    capture.onmouseup=e=>{const p=pnt(e);if(state.mode==="measure"&&state.drag){drawRect(state.drag.x,state.drag.y,p.x,p.y,true);state.drag=null;return;}
+      if(state.mode==="space"){if(!state.sp)state.sp=p;else{drawLine(state.sp,p);state.sp=null;}return;}
+      if(state.mode==="mark"){state.issues.push({x:p.x,y:p.y,title:$("#title").value.trim(),desc:$("#desc").value.trim()});$("#title").value="";$("#desc").value="";redrawIssues();}
+    };
+
+    design.onmousedown=e=>{if(state.mode!=="adjust")return;state.dragDesign={x:e.clientX,y:e.clientY,tx:state.tx,ty:state.ty};e.preventDefault();};
+    window.onmousemove=e=>{if(!state.dragDesign)return;state.tx=state.dragDesign.tx+(e.clientX-state.dragDesign.x);state.ty=state.dragDesign.ty+(e.clientY-state.dragDesign.y);applyDesign();};
+    window.onmouseup=()=>state.dragDesign=null;
+
+    $("#shot").onclick=async()=>{if(typeof html2canvas!=="function")return alert("截图库未加载");const canvas=await html2canvas(stage,{useCORS:true,allowTaint:true,backgroundColor:"#09101b"});const a=document.createElement("a");a.download="ui-acceptance-capture.png";a.href=canvas.toDataURL("image/png");a.click();};
+    document.onkeydown=e=>{if(e.key==="Escape")setMode("browse");const m={b:"browse",d:"adjust",m:"measure",s:"space",a:"mark"};const k=e.key.toLowerCase();if(m[k])setMode(m[k]);if(state.mode==="adjust"&&!design.hidden){const step=e.shiftKey?10:1;if(e.key==="ArrowLeft")state.tx-=step;if(e.key==="ArrowRight")state.tx+=step;if(e.key==="ArrowUp")state.ty-=step;if(e.key==="ArrowDown")state.ty+=step;applyDesign();}};
+
+    setMode("browse");
+    function resize(){draw.setAttribute("width",stage.clientWidth);draw.setAttribute("height",stage.clientHeight);}
+    window.onresize=resize;resize();
+  </script>
+</body>
+</html>
